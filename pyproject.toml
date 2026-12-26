@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.27"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -19,6 +19,9 @@ dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/datamemento"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src/datamemento", "tests/test_phase1.py", "README.md", "LICENSE"]
 
 [tool.ruff]
 target-version = "py311"

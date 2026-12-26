@@ -239,3 +239,6 @@ knowledge_store/
 *.local.*
 *_INTERNAL.md
 notes/
+
+# macOS folder metadata
+.DS_Store
