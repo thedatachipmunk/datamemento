@@ -131,7 +131,7 @@ class PrecommitRegressionTests(unittest.TestCase):
         pw, sec, tok = "PASS" + "WORD", "sec" + "ret", "tok" + "en"
         samples = {
             "db.env.txt": f"DB_{pw}={SYNTHETIC_VALUE}\n",
-            "aws.ini": f"aws_{sec}_acc" f"ess_key = {SYNTHETIC_VALUE}\n",
+            "aws.ini": f"aws_{sec}_acc" + f"ess_key = {SYNTHETIC_VALUE}\n",
             "client.json": json.dumps({f"client_{sec}": SYNTHETIC_VALUE}) + "\n",
             "auth.py": f'AUTH_{tok.upper()} = "{SYNTHETIC_VALUE}"\n',
         }
@@ -143,7 +143,9 @@ class PrecommitRegressionTests(unittest.TestCase):
                 self.git("rm", "-q", "--cached", "-f", "--", path)
 
     def test_token_count_settings_accepted(self) -> None:
-        self.stage("settings.py", b"max_tokens = 1000000000\ntoken_limit = 4096000000\n")
+        self.stage(
+            "settings.py", b"max_tokens = 1000000000\ntoken_limit = 4096000000\n"
+        )
         self.assert_accepted()
 
     def test_utf8_decodable_binary_rejected(self) -> None:
@@ -256,8 +258,8 @@ class PrecommitRegressionTests(unittest.TestCase):
         address = "person" + "@" + "regression.invalid"
         for text in (
             f"Fix import\n\nReported by {address}\n",
-            "Fix import\n\nSee /" "Users/someone/project\n",
-            f"Fix import\n\nAPI" f"_KEY={SYNTHETIC_VALUE}\n",
+            "Fix import\n\nSee /" + "Users/someone/project\n",
+            "Fix import\n\nAPI" + f"_KEY={SYNTHETIC_VALUE}\n",
         ):
             with self.subTest(text=text[:20]):
                 self.write("msg.txt", text.encode())
@@ -288,7 +290,7 @@ class PrecommitRegressionTests(unittest.TestCase):
 
     def test_history_rejects_private_details_in_message(self) -> None:
         self.stage("note.txt", b"Harmless\n")
-        self.git("commit", "-q", "-m", "Note from /" "Users/someone/project")
+        self.git("commit", "-q", "-m", "Note from /" + "Users/someone/project")
         self.assert_rejected("--history", "HEAD")
 
     def test_history_accepts_github_web_committer(self) -> None:
