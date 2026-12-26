@@ -11,9 +11,12 @@ sh scripts/install_git_hook.sh
 python3 scripts/precommit_check.py --candidates
 python3 scripts/precommit_check.py
 python3 scripts/precommit_check.py --all
+python3 scripts/precommit_check.py --history HEAD
 ```
 
 The hook checks the entire staged Git index, including unchanged files, type changes and the effect of removed exceptions. Candidate and full-tree modes inspect working files. Full-tree mode includes non-ignored untracked files. Commands fail on detected violations and redact sensitive filenames and suspected values. Staged and CI checks reject assume-unchanged or skip-worktree index flags, tracked unstaged changes and non-ignored untracked files before running quality checks. Stage all intended changes before committing. Use candidate mode during development. Ignored local tooling and the developer environment must still be trusted; CI runs separately in a fresh checkout.
+
+The installer adds three hooks. The pre-commit hook checks the staged index. The commit-msg hook checks the commit message for the same credential, email, home-path and local denylist patterns. The pre-push hook checks every outgoing commit: its message, author and committer identity, and every file it adds or changes. This covers merges, cherry-picks, rebases and reverts, which do not run the pre-commit hook. History mode applies the same per-commit checks to every commit reachable from a revision or tag, plus annotated tag messages and taggers. Saved messages are scanned in full, including comment lines. Author, committer and tagger names are checked against the local denylist. In source files, unquoted values that start like an identifier are variables, not credentials, and are not reported. Configuration files, environment files and messages always use the strict check.
 
 - [ ] No credentials, private keys, access tokens, personal home paths or personal email addresses.
 - [ ] Both Git author and committer identities use the GitHub-provided no-reply address.
@@ -30,7 +33,7 @@ The hook checks the entire staged Git index, including unchanged files, type cha
 
 ## GitHub Actions
 
-The workflow checks the complete indexed tree on pushes and pull requests and runs the regression suite. It also uses Gitleaks for additional detection in Git history. CI skips local Git identity checks because the runner is not creating the commit. Review author/committer metadata locally before publication. Require the workflow to pass in GitHub branch protection or rulesets when enabling merge protection. Git hooks are local and can be bypassed, so neither the hook nor CI replaces human review. The scanner cannot identify every sensitive value or arbitrary raw dataset.
+The workflow checks the complete indexed tree on pushes and pull requests and runs the regression suite. It also checks every commit in history for content, messages and author/committer identity, so a file added and later removed is still caught. Commits made through the GitHub web interface may use GitHub's own committer address. Gitleaks adds further secret detection in Git history. Require the workflow to pass in GitHub branch protection or rulesets when enabling merge protection. Git hooks are local and can be bypassed, so neither the hook nor CI replaces human review. The scanner cannot identify every sensitive value or arbitrary raw dataset.
 
 ## Manual review
 

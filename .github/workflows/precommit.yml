@@ -26,6 +26,11 @@ jobs:
         run: uv sync --locked
       - name: Run repository checks and regression tests
         run: python3 scripts/precommit_check.py --ci
+      - name: Check every commit's content, message and identity
+        if: ${{ always() }}
+        env:
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/precommit_check.py --history "$TIP"
       - name: Scan Git history for secrets
         if: ${{ always() }}
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3

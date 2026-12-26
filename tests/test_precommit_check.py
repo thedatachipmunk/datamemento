@@ -56,25 +56,31 @@ class PrecommitRegressionTests(unittest.TestCase):
         self.write(path, data)
         self.git("add", "-f", "--", path)
 
-    def run_checker(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_checker(
+        self, *args: str, stdin: str = ""
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "scripts/precommit_check.py", *args],
             cwd=self.repo,
             env=self.env,
+            input=stdin,
             capture_output=True,
             text=True,
             check=False,
         )
 
-    def assert_rejected(self, *args: str) -> str:
-        result = self.run_checker(*args)
+    def head(self) -> str:
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def assert_rejected(self, *args: str, stdin: str = "") -> str:
+        result = self.run_checker(*args, stdin=stdin)
         report = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, report)
         self.assertNotIn("Traceback (most recent call last)", report)
         return report
 
-    def assert_accepted(self, *args: str) -> None:
-        result = self.run_checker(*args)
+    def assert_accepted(self, *args: str, stdin: str = "") -> None:
+        result = self.run_checker(*args, stdin=stdin)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_clean_repository_passes(self) -> None:
@@ -217,6 +223,159 @@ class PrecommitRegressionTests(unittest.TestCase):
         self.stage("precommit-exceptions.json", json.dumps(exemption).encode() + b"\n")
         self.stage(path, data + b"2,changed\n")
         self.assert_rejected()
+
+    def test_code_references_are_not_credentials(self) -> None:
+        pw, key = "pass" + "word", "api" + "_key"
+        lines = [
+            f'{pw} = os.getenv("DB_PASS")',
+            f'{pw} = os.environ["DB_PASS"]',
+            f"conn = connect(user=user, {pw}={pw})",
+            f"{key} = settings.{key}",
+            f"{pw} = getpass.getpass()",
+            f"self.{pw} = self._{pw}",
+        ]
+        self.stage("app.py", ("\n".join(lines) + "\n").encode())
+        self.assert_accepted()
+
+    def test_literal_credentials_rejected_outside_code_references(self) -> None:
+        pw, key = "PASS" + "WORD", "api" + "_key"
+        samples = {
+            "app.py": f'{pw.lower()} = "{SYNTHETIC_VALUE}"\n',
+            ".env.example": f"DB_{pw}=MySecretPass2024\n",
+            "conf.ini": f"{pw.lower()} = Hunter2.Example99\n",
+            "conf.yaml": f"{key}: TokenValue12345678\n",
+            "run.sh": f"export DB_{pw}=settings.value99\n",
+        }
+        for path, text in samples.items():
+            with self.subTest(path=path):
+                self.stage(path, text.encode())
+                self.assert_rejected()
+                self.git("rm", "-q", "--cached", "-f", "--", path)
+
+    def test_commit_message_with_private_details_rejected(self) -> None:
+        address = "person" + "@" + "regression.invalid"
+        for text in (
+            f"Fix import\n\nReported by {address}\n",
+            "Fix import\n\nSee /" "Users/someone/project\n",
+            f"Fix import\n\nAPI" f"_KEY={SYNTHETIC_VALUE}\n",
+        ):
+            with self.subTest(text=text[:20]):
+                self.write("msg.txt", text.encode())
+                report = self.assert_rejected("--message", "msg.txt")
+                self.assertNotIn(address, report)
+                self.assertNotIn(SYNTHETIC_VALUE, report)
+
+    def test_clean_commit_message_and_comments_accepted(self) -> None:
+        address = "person" + "@" + "regression.invalid"
+        text = f"Add parser\n\n# Comment {address}\n"
+        self.write("msg.txt", text.encode())
+        self.assert_accepted("--message", "msg.txt")
+
+    def test_history_catches_file_added_then_removed(self) -> None:
+        self.stage("records.csv", b"synthetic,row\n")
+        self.git("commit", "-q", "-m", "Add records")
+        self.git("rm", "-q", "records.csv")
+        self.git("commit", "-q", "-m", "Remove records")
+        self.assert_accepted("--ci")
+        self.assert_rejected("--history", "HEAD")
+
+    def test_history_rejects_private_author_email(self) -> None:
+        address = "author" + "@" + "regression.invalid"
+        self.stage("note.txt", b"Harmless\n")
+        self.git("commit", "-q", "-m", "Note", f"--author=Person <{address}>")
+        report = self.assert_rejected("--history", "HEAD")
+        self.assertNotIn(address, report)
+
+    def test_history_rejects_private_details_in_message(self) -> None:
+        self.stage("note.txt", b"Harmless\n")
+        self.git("commit", "-q", "-m", "Note from /" "Users/someone/project")
+        self.assert_rejected("--history", "HEAD")
+
+    def test_history_accepts_github_web_committer(self) -> None:
+        self.stage("note.txt", b"Harmless\n")
+        env = dict(self.env, GIT_COMMITTER_EMAIL="noreply" + "@" + "github.com")
+        subprocess.run(
+            ["git", "commit", "-q", "-m", "Web edit"],
+            cwd=self.repo,
+            env=env,
+            check=True,
+        )
+        self.assert_accepted("--history", "HEAD")
+
+    def test_pre_push_scans_outgoing_commits_only(self) -> None:
+        base = self.head()
+        self.stage("records.csv", b"synthetic,row\n")
+        self.git("commit", "-q", "-m", "Add records")
+        self.git("rm", "-q", "records.csv")
+        self.git("commit", "-q", "-m", "Remove records")
+        tip = self.head()
+        zero = "0" * 40
+        self.assert_rejected(
+            "--pre-push", stdin=f"refs/heads/main {tip} refs/heads/main {base}\n"
+        )
+        self.assert_rejected(
+            "--pre-push", stdin=f"refs/heads/main {tip} refs/heads/main {zero}\n"
+        )
+        self.assert_accepted(
+            "--pre-push", stdin=f"refs/heads/main {base} refs/heads/main {base}\n"
+        )
+
+    def test_pre_push_catches_cherry_picked_commit(self) -> None:
+        base = self.head()
+        self.git("checkout", "-q", "-b", "side")
+        self.stage("records.csv", b"synthetic,row\n")
+        self.git("commit", "-q", "-m", "Add records")
+        self.git("checkout", "-q", "-")
+        self.git("cherry-pick", "side")
+        stdin = f"refs/heads/main {self.head()} refs/heads/main {base}\n"
+        self.assert_rejected("--pre-push", stdin=stdin)
+
+    def test_history_scans_comment_and_scissors_lines(self) -> None:
+        address = "person" + "@" + "regression.invalid"
+        scissors = "# " + "-" * 24 + " >8 " + "-" * 24
+        for text in (f"Fix\n\n# by {address}\n", f"Fix\n\n{scissors}\n{address}\n"):
+            with self.subTest(text=text[:12]):
+                self.stage("note.txt", text.encode())
+                self.git("commit", "-q", "--cleanup=verbatim", "-m", text)
+                report = self.assert_rejected("--history", "HEAD")
+                self.assertNotIn(address, report)
+                self.git("reset", "-q", "--hard", "HEAD~1")
+
+    def test_denylisted_name_rejected_in_identity_and_history(self) -> None:
+        surname = "Regression" + "Surname"
+        self.write("precommit-denylist.local.txt", surname.encode() + b"\n")
+        self.git("config", "user.name", f"Person {surname}")
+        report = self.assert_rejected()
+        self.assertNotIn(surname, report)
+        self.stage("note.txt", b"Harmless\n")
+        self.git("commit", "-q", "-m", "Note")
+        stdin = f"refs/heads/main {self.head()} refs/heads/main {'0' * 40}\n"
+        report = self.assert_rejected("--pre-push", stdin=stdin)
+        self.assertNotIn(surname, report)
+
+    def test_annotated_tag_message_and_tagger_rejected(self) -> None:
+        address = "person" + "@" + "regression.invalid"
+        self.git("tag", "-a", "v1", "-m", f"Release by {address}")
+        tag = self.git("rev-parse", "v1").stdout.strip()
+        stdin = f"refs/tags/v1 {tag} refs/tags/v1 {'0' * 40}\n"
+        self.assertNotIn(address, self.assert_rejected("--pre-push", stdin=stdin))
+        self.assert_rejected("--history", "HEAD")
+        self.git("tag", "-d", "v1")
+        env = dict(self.env, GIT_COMMITTER_EMAIL=address)
+        subprocess.run(
+            ["git", "tag", "-a", "v2", "-m", "Release"],
+            cwd=self.repo,
+            env=env,
+            check=True,
+        )
+        self.assert_rejected("--history", "HEAD")
+
+    def test_clean_annotated_tag_accepted(self) -> None:
+        self.git("tag", "-a", "v1", "-m", "Release 1")
+        tag = self.git("rev-parse", "v1").stdout.strip()
+        stdin = f"refs/tags/v1 {tag} refs/tags/v1 {'0' * 40}\n"
+        self.assert_accepted("--pre-push", stdin=stdin)
+        self.assert_accepted("--history", "HEAD")
 
 
 if __name__ == "__main__":
