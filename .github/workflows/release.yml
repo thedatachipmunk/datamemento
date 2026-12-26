@@ -106,7 +106,7 @@ jobs:
         run: |
           cd dist
           printf '%s\n' "$SUMS" | sha256sum --check --strict -
-          test "$(find . -mindepth 1 | wc -l)" -eq "$(printf '%s\n' "$SUMS" | wc -l)"
+          test "$(find . -type f \( -name '*.whl' -o -name '*.tar.gz' \) | wc -l)" -eq "$(printf '%s\n' "$SUMS" | wc -l)"
 
       - name: Store validated distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -142,7 +142,7 @@ jobs:
           test -n "$SUMS"
           cd dist
           printf '%s\n' "$SUMS" | sha256sum --check --strict -
-          test "$(find . -mindepth 1 | wc -l)" -eq "$(printf '%s\n' "$SUMS" | wc -l)"
+          test "$(find . -type f \( -name '*.whl' -o -name '*.tar.gz' \) | wc -l)" -eq "$(printf '%s\n' "$SUMS" | wc -l)"
 
       - name: Publish distributions using Trusted Publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
