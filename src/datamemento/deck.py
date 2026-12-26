@@ -26,12 +26,13 @@ from .models import (
     SeasonalBaseline,
     Status,
     Uniqueness,
+    nfc,
     utc_time,
 )
 from .store import Store, StoreError
 
 
-def identity(revision: DatasetRevision, assertion: Assertion, scope: KnowledgeScope):
+def _subject(assertion: Assertion):
     if isinstance(assertion, Uniqueness):
         subject = sorted(assertion.columns)
     elif isinstance(assertion, DistributionBaseline):
@@ -50,19 +51,35 @@ def identity(revision: DatasetRevision, assertion: Assertion, scope: KnowledgeSc
         subject = "dataset"
     else:
         subject = assertion.column
-    signature = json.dumps(
+    return subject
+
+
+def _signature(fields: dict) -> str:
+    return json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def identity(revision: DatasetRevision, assertion: Assertion, scope: KnowledgeScope):
+    signature = _signature(
         {
             "dataset": revision.config.dataset_id,
             "revision": revision.revision_id,
             "kind": assertion.kind,
-            "subject": subject,
+            "subject": _subject(assertion),
             "scope": scope.model_dump(mode="json"),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
+        }
     )
     return "K-" + hashlib.sha256(signature.encode()).hexdigest(), signature
+
+
+def subject_key(version: KnowledgeVersion) -> str:
+    return _signature(
+        {
+            "dataset": version.dataset_id,
+            "kind": version.assertion.kind,
+            "subject": _subject(version.assertion),
+            "scope": version.scope.model_dump(mode="json"),
+        }
+    )
 
 
 def _visible(
@@ -70,13 +87,15 @@ def _visible(
     start: datetime | None,
     end: datetime | None,
     instant: datetime | None,
+    group=lambda v: v.knowledge_id,
+    rank=lambda v: v.version,
 ) -> list[KnowledgeView]:
     by_card = defaultdict(list)
     for version in versions:
-        by_card[version.knowledge_id].append(version)
+        by_card[group(version)].append(version)
     output = []
     for card in by_card.values():
-        card.sort(key=lambda v: v.version, reverse=True)
+        card.sort(key=rank, reverse=True)
         if instant is not None:
             match = next(
                 (
@@ -89,7 +108,7 @@ def _visible(
             )
             if match:
                 # Return the effective segment containing the requested instant.
-                segments = _visible(card, None, None, None)
+                segments = _visible(card, None, None, None, group, rank)
                 output.extend(
                     s
                     for s in segments
@@ -134,7 +153,7 @@ def _visible(
                 KnowledgeView(knowledge=match, effective_from=lower, effective_to=upper)
             )
         output.extend(segments)
-    return sorted(output, key=lambda v: (v.knowledge.knowledge_id, v.effective_from))
+    return sorted(output, key=lambda v: (group(v.knowledge), v.effective_from))
 
 
 class DataMemento:
@@ -195,6 +214,7 @@ class DataMemento:
     def dataset(
         self, dataset_id: str, *, known_at: str | date | datetime | None = None
     ) -> DatasetRevision:
+        dataset_id = nfc(dataset_id)
         cutoff = (
             utc_time(known_at)
             if known_at is not None
@@ -223,6 +243,7 @@ class DataMemento:
         actor: str | None = None,
         reason: str | None = None,
     ) -> KnowledgeVersion:
+        dataset_id = nfc(dataset_id)
         assertion = TypeAdapter(Assertion).validate_python(assertion)
         scope = (
             KnowledgeScope.model_validate(scope.model_dump())
@@ -420,7 +441,10 @@ class DataMemento:
         effective_start: str | date | datetime | None = None,
         effective_end: str | date | datetime | None = None,
         known_at: str | date | datetime | None = None,
+        all_revisions: bool = False,
+        include_invalidated: bool = False,
     ) -> list[KnowledgeView]:
+        dataset_id, metric = nfc(dataset_id), nfc(metric)
         instant = utc_time(effective_at) if effective_at is not None else None
         start = utc_time(effective_start) if effective_start is not None else None
         end = utc_time(effective_end) if effective_end is not None else None
@@ -451,7 +475,23 @@ class DataMemento:
             versions = [
                 v for v in versions if getattr(v.assertion, "metric", None) == metric
             ]
-        return _visible(versions, start, end, instant)
+        if all_revisions or revision_id is not None:
+            views = _visible(versions, start, end, instant)
+        else:
+            numbers = dict(
+                self._store.all("SELECT revision_id, revision FROM dataset_revisions")
+            )
+            views = _visible(
+                versions,
+                start,
+                end,
+                instant,
+                group=subject_key,
+                rank=lambda v: (numbers[v.revision_id], v.version),
+            )
+        if not include_invalidated:
+            views = [v for v in views if v.knowledge.status != Status.INVALIDATED]
+        return views
 
     def as_of(self, *, known_at: str | date | datetime) -> HistoricalView:
         return HistoricalView(self, utc_time(known_at))

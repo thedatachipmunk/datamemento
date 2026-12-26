@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -55,20 +56,31 @@ class Store:
 
     def __init__(self, directory: str | Path):
         root = Path(directory)
-        root.mkdir(parents=True, exist_ok=True)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._lock = RLock()
-        self._path = (root / "knowledge.duckdb").resolve()
+        database = root / "knowledge.duckdb"
+        wal = root / "knowledge.duckdb.wal"
+        if database.is_symlink() or wal.is_symlink():
+            raise StoreError("symlinked database files are unsupported")
+        self._path = database.resolve()
         self._closed = False
+        existed = self._path.exists()
         with self._registry_lock:
-            if self._path.exists() and self._path.stat().st_nlink > 1:
+            if any(f.exists() and f.stat().st_nlink > 1 for f in (database, wal)):
                 raise StoreError("hard-linked database files are unsupported")
             if self._path in self._open_stores:
                 raise StoreError("store already has an open writer in this process")
             self._open_stores[self._path] = self
         try:
-            self.connection = duckdb.connect(str(self._path))
+            try:
+                self.connection = duckdb.connect(str(self._path))
+            except duckdb.IOException as exc:
+                raise StoreError(
+                    "store is locked by another process or cannot be opened"
+                ) from exc
+            os.chmod(self._path, 0o600)
             self.connection.execute("SET TimeZone='UTC'")
-            self._initialise()
+            self._initialise(existed)
         except BaseException:
             try:
                 if hasattr(self, "connection"):
@@ -87,8 +99,12 @@ class Store:
         if self._closed:
             raise StoreError("store is closed")
 
-    def _initialise(self):
+    def _initialise(self, existed: bool):
         tables = {row[0] for row in self.connection.execute("SHOW TABLES").fetchall()}
+        if not tables and existed:
+            raise StoreError(
+                "existing database file is empty or not a DataMemento store"
+            )
         if not tables:
             with self.transaction() as db:
                 db.execute(DDL)
