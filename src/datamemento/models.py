@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from typing import Annotated, Literal
@@ -25,6 +26,24 @@ def utc_time(value: str | date | datetime) -> datetime:
     raise ValueError("expected an ISO date or timezone-aware datetime")
 
 
+def nfc(value):
+    if isinstance(value, str):
+        return unicodedata.normalize("NFC", value)
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            name = nfc(key)
+            if isinstance(name, str) and any(
+                isinstance(k, str) and k.strip() == name.strip() for k in result
+            ):
+                raise ValueError("duplicate normalised key")
+            result[name] = nfc(item)
+        return result
+    if isinstance(value, (list, tuple)):
+        return type(value)(nfc(item) for item in value)
+    return value
+
+
 class Model(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -33,6 +52,11 @@ class Model(BaseModel):
         str_strip_whitespace=True,
         revalidate_instances="always",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def unicode_nfc(cls, data):
+        return nfc(data) if isinstance(data, dict) else data
 
 
 NonEmpty = Annotated[str, Field(min_length=1)]

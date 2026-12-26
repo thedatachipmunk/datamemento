@@ -167,7 +167,9 @@ def test_reopening_and_validation(tmp_path):
         )
     with dm.DataMemento(tmp_path) as reopened:
         assert reopened.history(first.knowledge_id) == [first, second]
-        assert reopened.query()[0].knowledge.status == dm.Status.INVALIDATED
+        assert reopened.query() == []
+        tombstone = reopened.query(include_invalidated=True)[0].knowledge
+        assert tombstone.status == dm.Status.INVALIDATED
 
 
 @pytest.mark.parametrize("unsupported_schema", [1, 99])
@@ -444,3 +446,126 @@ def test_randomised_temporal_query_oracle(tmp_path):
                         and instant < view.effective_to
                     ]
                     assert actual == ([expected] if expected else [])
+
+
+def column_type(memory, logical_type, start, column="amount", **kwargs):
+    return memory.record_knowledge(
+        "daily",
+        assertion=dm.ColumnType(column=column, logical_type=logical_type),
+        evidence=[evidence()],
+        effective_from=start,
+        **kwargs,
+    )
+
+
+def test_newer_revision_overrides_older_only_where_effective(tmp_path):
+    with dm.DataMemento(tmp_path) as memory:
+        first = memory.register_dataset(config())
+        old = column_type(memory, "integer", "2024-01-01")
+        memory.revise_dataset(config(frequency="daily"))
+        new = column_type(memory, "decimal", "2024-06-01")
+
+        def types(**filters):
+            return [v.knowledge.assertion.logical_type for v in memory.query(**filters)]
+
+        assert types(effective_at="2024-03-01") == ["integer"]
+        assert types(effective_at="2024-07-01") == ["decimal"]
+        assert sorted(types(effective_at="2024-07-01", all_revisions=True)) == [
+            "decimal",
+            "integer",
+        ]
+        assert types(effective_at="2024-07-01", revision_id=first.revision_id) == [
+            "integer"
+        ]
+        assert types(effective_at="2024-07-01", known_at=old.recorded_at) == ["integer"]
+        views = memory.query(effective_start="2024-01-01", effective_end="2025-01-01")
+        assert [(v.knowledge, v.effective_to) for v in views] == [
+            (old, new.effective_from),
+            (new, datetime(2025, 1, 1, tzinfo=UTC)),
+        ]
+
+
+def test_invalidated_hidden_by_default_but_still_masks_older(tmp_path):
+    with dm.DataMemento(tmp_path) as memory:
+        memory.register_dataset(config())
+        original = column_type(memory, "integer", "2024-01-01")
+        tombstone = column_type(
+            memory,
+            "integer",
+            "2024-03-01",
+            status=dm.Status.INVALIDATED,
+            actor="reviewer",
+            reason="wrong source",
+        )
+        assert [v.knowledge for v in memory.query(effective_at="2024-02-01")] == [
+            original
+        ]
+        assert memory.query(effective_at="2024-04-01") == []
+        assert [
+            v.knowledge
+            for v in memory.query(effective_at="2024-04-01", include_invalidated=True)
+        ] == [tombstone]
+        views = memory.query(effective_start="2024-01-01", effective_end="2024-12-01")
+        assert [(v.knowledge, v.effective_to) for v in views] == [
+            (original, tombstone.effective_from)
+        ]
+
+
+def test_unicode_forms_share_identity(tmp_path):
+    composed, decomposed = "caf\u00e9", "cafe\u0301"
+    with dm.DataMemento(tmp_path) as memory:
+        memory.register_dataset(config())
+        first = column_type(memory, "text", "2024-01-01", column=composed)
+        second = column_type(memory, "varchar", "2024-02-01", column=decomposed)
+        assert first.knowledge_id == second.knowledge_id
+        assert second.assertion.column == composed
+    scope = dm.KnowledgeScope(dimensions=(decomposed,), conditions={"r": (decomposed,)})
+    assert scope.dimensions == (composed,) and scope.conditions["r"] == (composed,)
+    with pytest.raises(ValidationError):
+        dm.KnowledgeScope(conditions={composed: ("a",), decomposed: ("b",)})
+
+
+def test_store_files_are_private(tmp_path):
+    root = tmp_path / "store"
+    with dm.DataMemento(root):
+        pass
+    assert root.stat().st_mode & 0o777 == 0o700
+    assert (root / "knowledge.duckdb").stat().st_mode & 0o777 == 0o600
+
+
+def test_unsafe_store_files_rejected(tmp_path):
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / "knowledge.duckdb").symlink_to(tmp_path / "elsewhere.duckdb")
+    with pytest.raises(dm.StoreError):
+        dm.DataMemento(linked)
+    assert not (tmp_path / "elsewhere.duckdb").exists()
+
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    duckdb.connect(str(foreign / "knowledge.duckdb")).close()
+    with pytest.raises(dm.StoreError):
+        dm.DataMemento(foreign)
+
+    wal = tmp_path / "wal"
+    wal.mkdir()
+    (wal / "knowledge.duckdb.wal").write_bytes(b"")
+    link(wal / "knowledge.duckdb.wal", tmp_path / "wal-copy")
+    with pytest.raises(dm.StoreError):
+        dm.DataMemento(wal)
+
+
+def test_lock_held_by_another_process_raises_store_error(tmp_path):
+    import subprocess
+    import sys
+
+    with dm.DataMemento(tmp_path):
+        code = (
+            "import sys, datamemento as dm\n"
+            "try:\n"
+            f"    dm.DataMemento({str(tmp_path)!r})\n"
+            "except dm.StoreError:\n"
+            "    sys.exit(3)\n"
+        )
+        result = subprocess.run([sys.executable, "-c", code], check=False)
+    assert result.returncode == 3

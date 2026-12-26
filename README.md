@@ -40,8 +40,11 @@ with dm.DataMemento("./knowledge_store") as memory:
         ],
         effective_from="2024-01-01",
     )
-    print(memory.query(dataset_id="daily_trips"))
+    for view in memory.query(dataset_id="daily_trips"):
+        print(view.knowledge.status, view.knowledge.assertion)
     print(memory.history(version.knowledge_id))
 ```
+
+Queries return current knowledge: invalidated entries are omitted unless `include_invalidated=True`, and a newer registration revision's knowledge takes precedence over older revisions where both apply (`all_revisions=True` shows every revision).
 
 See [Phase 1 design](docs/phase-1-design.md) for the storage and temporal contracts, and [security checklist](docs/security-pre-commit-checklist.md) for development checks.
