@@ -221,3 +221,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# DataMemento local data, knowledge stores, generated results and private notes
+data/
+reports/
+knowledge_store/
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite3
+*.db
+*.parquet
+*.arrow
+*.feather
+*.csv
+*.jsonl
+*.local.*
+*_INTERNAL.md
+notes/
