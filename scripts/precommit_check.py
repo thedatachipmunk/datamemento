@@ -45,8 +45,26 @@ PERSONAL = [
 ]
 IDENTIFIER = re.compile(r"[A-Za-z_]")
 CODE_SUFFIXES = {
-    ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs",
-    ".java", ".kt", ".scala", ".rb", ".php", ".c", ".h", ".cpp", ".hpp", ".cs",
+    ".py",
+    ".pyi",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".tsx",
+    ".go",
+    ".rs",
+    ".java",
+    ".kt",
+    ".scala",
+    ".rb",
+    ".php",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".cs",
     ".swift",
 }
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z0-9.-]+)")
@@ -268,7 +286,7 @@ def scan_message(
 def identity_ok(email: str, committer: bool = False) -> bool:
     return bool(
         re.fullmatch(r"[^<>\s]+@users\.noreply\.github\.com", email)
-        or (committer and email == "noreply@" "github.com")
+        or (committer and email == "noreply@" + "github.com")
     )
 
 
@@ -302,8 +320,15 @@ def review_commit(sha: str, patterns, failures: list[str]) -> None:
             raise ValueError("exception policy must be regular")
         allowed = parse_policy(git("cat-file", "blob", tree[POLICY][2].decode()))
     raw = git(
-        "diff-tree", "-r", "-z", "--root", "--no-commit-id", "--no-renames",
-        "--diff-merges=first-parent", "--diff-filter=ACMT", sha,
+        "diff-tree",
+        "-r",
+        "-z",
+        "--root",
+        "--no-commit-id",
+        "--no-renames",
+        "--diff-merges=first-parent",
+        "--diff-filter=ACMT",
+        sha,
     ).split(b"\0")
     for meta, name in zip(raw[0::2], raw[1::2]):
         if not meta:
@@ -336,7 +361,9 @@ def review_tag(sha: str, patterns, failures: list[str]) -> None:
             elif key == "tagger":
                 name, _, rest = value.partition(" <")
                 if not identity_ok(rest.partition(">")[0], committer=True):
-                    failures.append(f"{label}: tagger must use the GitHub no-reply email")
+                    failures.append(
+                        f"{label}: tagger must use the GitHub no-reply email"
+                    )
                 scan_name(name, patterns, f"{label} tagger name", failures)
         scan_message(message, patterns, f"{label} message", failures)
         if not target:
@@ -347,7 +374,9 @@ def review_tag(sha: str, patterns, failures: list[str]) -> None:
 def annotated_tags() -> list[str]:
     output = git("for-each-ref", "--format=%(objectname) %(objecttype)", "refs/tags")
     return [
-        line.split()[0] for line in output.decode().splitlines() if line.endswith(" tag")
+        line.split()[0]
+        for line in output.decode().splitlines()
+        if line.endswith(" tag")
     ]
 
 
@@ -501,9 +530,7 @@ def main() -> int:
     group.add_argument(
         "--ci", action="store_true", help="review all files in a clean CI checkout"
     )
-    group.add_argument(
-        "--message", metavar="FILE", help="review a commit message file"
-    )
+    group.add_argument("--message", metavar="FILE", help="review a commit message file")
     group.add_argument(
         "--pre-push",
         action="store_true",
